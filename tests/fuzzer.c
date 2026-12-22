@@ -7993,6 +7993,48 @@ static int basicUnitTests(U32 const seed, double compressibility)
         DISPLAYLEVEL(3, "OK \n");
     }
 
+    {   size_t const block = ZSTD_BLOCKSIZE_MAX;
+        size_t const size = 2 * block;
+        BYTE* const src = (BYTE*)CNBuffer;
+        BYTE* const dst = (BYTE*)compressedBuffer;
+        ZSTD_CCtx* const cctx = ZSTD_createCCtx();
+        int strategy;
+        size_t i;
+        DISPLAYLEVEL(3, "test%3i : RLE detection with overlapping matches : ", testNb++);
+        CHECK(cctx != NULL);
+        CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_splitAfterSequences, ZSTD_ps_disable));
+        CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_blockSplitterLevel, 1));
+        /* Seed offsets 4 and 1 so the next block can start with a repcode
+         * match at offset 4 and no preceding literals. */
+        memset(src, 0, block);
+        for (i = 3; i < 1000; i += 4) src[i] = 1;
+        src[block-1] = 1;
+        for (strategy = ZSTD_fast; strategy <= ZSTD_btultra2; ++strategy) {
+            unsigned pattern;
+            CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_strategy, strategy));
+            for (pattern = 0; pattern < 5; ++pattern) {
+                memset(src + block, 0, block);
+                switch (pattern) {
+                case 0: break;  /* uniform */
+                case 1: src[size-1] = 1; break;  /* trailing literal */
+                case 2: src[block+1] = 1; break;  /* non-uniform literals */
+                case 3: for (i = block+3; i < size; i += 4) src[i] = 1; break;
+                case 4: src[block + block/2] = 1; break;  /* literal between matches */
+                }
+                CHECK_VAR(cSize, ZSTD_compress2(cctx, dst, ZSTD_compressBound(size), src, size));
+                CHECK_EQ(ZSTD_decompress(decodedBuffer, size, dst, cSize), size);
+                CHECK_EQ(memcmp(src, decodedBuffer, size), 0);
+                if (pattern == 0) {
+                    /* The final RLE block is a three-byte header and one byte. */
+                    CHECK(cSize >= 4);
+                    CHECK_EQ(MEM_readLE24(dst + cSize - 4), (block << 3) | (bt_rle << 1) | 1);
+                }
+            }
+        }
+        ZSTD_freeCCtx(cctx);
+        DISPLAYLEVEL(3, "OK \n");
+    }
+
     DISPLAYLEVEL(3, "test%3i : ZSTD_generateSequences decode from sequences test : ", testNb++);
     {
         size_t srcSize = 150 KB;

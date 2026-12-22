@@ -4366,6 +4366,30 @@ ZSTD_compressBlock_splitBlock(ZSTD_CCtx* zc,
     return cSize;
 }
 
+FORCE_NOINLINE int ZSTD_isRLEBlock(const ZSTD_CCtx* zc, const BYTE* src, size_t size)
+{
+    const SeqStore_t* const store = &zc->seqStore;
+    size_t const nbLits = (size_t)(store->lit - store->litStart);
+    /* External sequence producers may supply unverified matches. */
+    if (ZSTD_hasExtSeqProd(&zc->appliedParams))
+        return ZSTD_isRLE(src, size);
+
+    /* A differing literal rules out RLE, even after a long uniform match. */
+    if (nbLits > 0 && nbLits <= sizeof(size_t) &&
+        (store->litStart[0] != src[0] || !ZSTD_isRLE(store->litStart, nbLits)))
+        return 0;
+
+    /* For a single match ending at the block boundary, every byte past both
+     * the literals and the first offset bytes copies an earlier block byte. */
+    if (store->sequences - store->sequencesStart == 1) {
+        ZSTD_SequenceLength const len = ZSTD_getSequenceLength(store, store->sequencesStart);
+        U32 const offset = zc->blockState.nextCBlock->rep[0];  /* last match offset */
+        if (len.litLength + len.matchLength == size && offset > 0 && offset < size)
+            size = MAX(len.litLength, offset);
+    }
+    return ZSTD_isRLE(src, size);
+}
+
 static size_t
 ZSTD_compressBlock_internal(ZSTD_CCtx* zc,
                             void* dst, size_t dstCapacity,
@@ -4414,7 +4438,7 @@ ZSTD_compressBlock_internal(ZSTD_CCtx* zc,
          */
         !zc->isFirstBlock &&
         cSize < rleMaxLength &&
-        ZSTD_isRLE(ip, srcSize))
+        ZSTD_isRLEBlock(zc, ip, srcSize))
     {
         cSize = 1;
         op[0] = ip[0];
